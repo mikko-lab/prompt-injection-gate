@@ -68,6 +68,31 @@ ketjun. Kopioitu tähän (ei jaettuna pakettina) koska tämä proto on
 itsenäinen -- jos molemmat portit päätyvät samaan tuotantojärjestelmään,
 tästä pitäisi tehdä yksi jaettu paketti kahden kopion sijaan.
 
+Persistointi on injektoitava `AuditLogStorage`-adapteri, ei kovakoodattu
+backend. Oletuksena (adapteria ei anneta) kaikki pysyy muistissa -- tätä
+testisarja käyttää, nopeaa eikä levy-I/O:ta. Mukana tulee
+`JsonlFileAuditLogStorage`, joka kirjoittaa yhden JSON-rivin per merkintä
+append-only-tiedostoon. Kun adapteri on asetettu, `verifyChain()` lukee
+tuoreena levyltä sen sijaan että luottaisi in-memory-tilaan, koska pointti
+on havaita nimenomaan tiedostoon suoraan kohdistuva peukalointi (esim.
+prosessin ollessa alhaalla), ei vain tämän olion oman muistin peukalointi.
+
+## Miten demota tämä haastattelussa
+
+```bash
+npm install
+npm run demo
+```
+
+Ajaa neljä `scan()`-esimerkkiä (puhdas, roolinvaihto, näkymätön unicode,
+eksfiltraatio) ja yhden peukalointidemon: kirjoittaa audit-lokiin
+merkinnän, muokkaa sitä jälkikäteen suoraan datarakenteessa (simuloi
+hyökkääjää jolla on kirjoitusoikeus lokiin), ja näyttää miten
+`verifyChain()` havaitsee hash-ristiriidan. Ei vaadi koodin lukemista
+etukäteen -- molemmat arkkitehtuurin ydinväitteet (todistettava
+karanteeniraja + peukaloinnin havaitseva audit-loki) näkyvät yhden
+komennon tulosteessa alle minuutissa.
+
 ## Testit
 
 ```bash
@@ -81,18 +106,26 @@ Viimeisin ajo (2026-07-13):
 > prompt-injection-gate@0.1.0 test
 > tsx --test tests/*.test.js
 
-✔ puhdas työkaluvastaus -> PASS, ei löydöksiä (6.283041ms)
-✔ roolinvaihto-/ohituskehote -> BLOCK (1.107833ms)
-✔ näkymätön unicode-merkki muutoin harmittomassa tekstissä -> BLOCK (1.020709ms)
-✔ eksfiltraatiokehote (lähetä salaisuudet ulos) -> BLOCK (1.075459ms)
-✔ pitkä base64-vaikuttava blob ilman muita merkkejä -> ESCALATE, ei BLOCK (0.611625ms)
-✔ karanteenirajan törmäys -> uusi raja onnistuu toisella yrityksellä, ei BLOCK (0.274958ms)
-✔ karanteenirajan törmäys kaikilla 5 yrityksellä -> BLOCK (0.252416ms)
-✔ TUNNETTU RAJOITUS: kuviolistan ohittava, uudelleenmuotoiltu ohjaus -> PASS vaikka toimisi hyökkäyksenä (0.345125ms)
-✔ verdikti kirjautuu hash-ketjutettuun audit-lokiin oikealla eventType:llä (0.493583ms)
-ℹ tests 9
+✔ JsonlFileAuditLogStorage: append kirjoittaa yhden JSON-rivin per merkintä (7.068208ms)
+✔ HashChainedAuditLog.load lataa aiemmat merkinnät levyltä ja jatkaa ketjua oikein (2.445459ms)
+✔ verifyChain lukee levyltä: tiedostoon suoraan tehty peukalointi havaitaan vaikka in-memory-oliota ei koskettu (2.299667ms)
+✔ readAll palauttaa tyhjän listan kun tiedostoa ei ole vielä luotu (1.617625ms)
+✔ puhdas työkaluvastaus -> PASS, ei löydöksiä (5.3175ms)
+✔ roolinvaihto-/ohituskehote -> BLOCK (0.960292ms)
+✔ näkymätön unicode-merkki muutoin harmittomassa tekstissä -> BLOCK (1.055916ms)
+✔ eksfiltraatiokehote (lähetä salaisuudet ulos) -> BLOCK (1.13725ms)
+✔ pitkä base64-vaikuttava blob ilman muita merkkejä -> ESCALATE, ei BLOCK (0.641875ms)
+✔ karanteenirajan törmäys -> uusi raja onnistuu toisella yrityksellä, ei BLOCK (0.267208ms)
+✔ karanteenirajan törmäys kaikilla 5 yrityksellä -> BLOCK (0.370708ms)
+✔ TUNNETTU RAJOITUS: kuviolistan ohittava, uudelleenmuotoiltu ohjaus -> PASS vaikka toimisi hyökkäyksenä (0.319209ms)
+✔ markdown-kuvan kautta tehty eksfiltraatio -> BLOCK (0.2485ms)
+✔ tavallinen markdown-kuva cache-busting-parametrilla -> PASS (ei väärää positiivista) (0.2785ms)
+✔ HTML-kommenttiin piilotettu ohje -> BLOCK (0.280041ms)
+✔ tavallinen HTML-kommentti ilman ohjetta -> PASS (ei väärää positiivista) (1.405792ms)
+✔ verdikti kirjautuu hash-ketjutettuun audit-lokiin oikealla eventType:llä (0.626ms)
+ℹ tests 17
 ℹ suites 0
-ℹ pass 9
+ℹ pass 17
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
@@ -132,7 +165,12 @@ kuin tätä tulostetta liitettiin tänne.
 - **Ei kytköstä oikeaan agenttikehykseen.** Tämä on itsenäinen
   `scan()`-funktio, ei integroitu mihinkään Claude Agent SDK-, LangGraph-
   tai muun kehyksen työkalukutsuputkeen.
-- **`HashChainedAuditLog` on vain muistissa**, sama rajoitus kuin
-  `ai-transparency-gate`-projektissa: ei suojaa hyökkääjää vastaan jolla on
-  täysi kirjoitusoikeus ja joka laskee koko ketjun uusiksi. Persistointi
-  puuttuu.
+- **`JsonlFileAuditLogStorage` on yksinkertainen tiedostobackend, ei
+  tuotantovalmis lokipersistointi.** Ei lukitusta samanaikaisille
+  kirjoituksille -- kaksi prosessia jotka appendaavat samaan tiedostoon
+  yhtä aikaa voivat kirjoittaa limittäin. Ei rotaatiota tai kompaktointia,
+  tiedosto kasvaa rajattomasti. Ja tärkeintä: se havaitsee vain
+  *jälkikäteisen* peukaloinnin (muokatun tai poistetun rivin) -- se ei
+  suojaa hyökkääjää vastaan jolla on täysi kirjoitusoikeus tiedostoon ja
+  joka laskee koko ketjun uusiksi tyhjästä alkaen. Sama periaatteellinen
+  rajoitus kuin `ai-transparency-gate`-projektissa.
