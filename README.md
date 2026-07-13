@@ -50,7 +50,15 @@ hash-ketjutettuun audit-lokiin, sama arkkitehtuuri kuin
   (vaatii imperatiivisen "lähetä X:ään" -kehyksen väärien positiivisten
   vähentämiseksi), näkymättömät unicode-merkit (zero-width, bidi-override,
   BOM, Unicode tag -lohko), pitkät base64-vaikuttavat blobit (`ESCALATE`,
-  ei `BLOCK` -- voi olla laillista dataa).
+  ei `BLOCK` -- voi olla laillista dataa), markdown-kuvalinkit joiden
+  kyselymerkkijonossa on datankuljetukselta vaikuttava parametrinimi
+  (kuvan renderöinti tekee pyynnön hyökkääjän palvelimelle -- kysely-
+  parametrin *nimen* vaatiminen rajaa pois tavalliset cache-busting-
+  kuvalinkit), sekä HTML-kommentteihin piilotetut ohjeet (kommentit
+  eivät näy renderöidyssä HTML:ssä mutta ovat läsnä raakatekstissä --
+  rajattu kommentteihin joiden sisältö jo täsmää roolinvaihto- tai
+  eksfiltraatiokuvioon, ettei jokainen tavallinen HTML-kommentti
+  liputu).
 
 ### 2. `src/auditLog.ts` -- `HashChainedAuditLog`
 
