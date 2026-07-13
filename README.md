@@ -1,12 +1,56 @@
 # Prompt Injection Gate -- proof of concept
 
-Minimaalinen runko sille, miltä "deterministinen prompt injection
--puolustus työkalutasolla" voisi teknisesti näyttää. Ei tuotantovalmis --
-ei kytköstä oikeaan agenttikehykseen (Claude Agent SDK / LangGraph), ei
-kattavaa kuviolistaa, ei sidontaa siihen että downstream-malli tosiasiassa
-kunnioittaa karanteenirajaa. Tarkoitus on demota kaksi arkkitehtuuripäätöstä
-täsmälleen samalla periaatteella kuin sisarprojekti `ai-transparency-gate`,
-ei toimittaa kirjastoa.
+## TL;DR
+
+Proof-of-concept: miltä deterministinen "prompt injection -puolustus
+työkalutasolla" voisi teknisesti näyttää. Sen sijaan että väitettäisiin
+"havaitsee prompt injectionin", projekti erottaa kaksi kerrosta selvästi
+toisistaan:
+
+- **Todistettava takuu** -- rakenteellinen karanteeniraja + peukaloinnin
+  havaitseva audit-loki.
+- **Parhaan yrityksen tunnistus** -- kuvioskannaus, jonka rajoitukset on
+  dokumentoitu, ei piiloteltu.
+
+Ei tuotantovalmis: ei kytköstä oikeaan agenttikehykseen (Claude Agent
+SDK / LangGraph), ei kattavaa kuviolistaa, ei sidontaa siihen että
+downstream-malli tosiasiassa kunnioittaa karanteenirajaa. Sisarprojekti
+`ai-transparency-gate`:lle, samalla arkkitehtuuriperiaatteella
+(PASS/ESCALATE/BLOCK + hash-ketjutettu audit-loki) mutta eri
+käyttötapaus.
+
+```bash
+npm install && npm run demo   # molemmat kerrokset toiminnassa alle minuutissa
+```
+
+## Arkkitehtuuri
+
+```text
+              Tool (web_fetch, rag_search, api-kutsu, ...)
+                         │  rawOutput (luotettamaton)
+                         ▼
+               ToolOutputGate.scan(rawOutput)
+                         │
+         ┌───────────────┴───────────────┐
+         │                                │
+  Rakenteellinen karanteeni       Kuvioskannaus (best-effort)
+  (nonce-raja generoidaan VASTA   (roolinvaihto, eksfiltraatio,
+  kun sisältö tiedossa; BLOCK     näkymätön unicode, base64-blob,
+  jos törmäys 5 yrityksellä)      markdown-kuva-exfil, HTML-kommentti)
+         │                                │
+         └───────────────┬───────────────┘
+                         ▼
+             PASS / ESCALATE / BLOCK -verdikti
+                         │
+                         ▼
+             HashChainedAuditLog.append()
+       (muistissa oletuksena, tai levylle
+        JsonlFileAuditLogStorage-adapterin kautta)
+                         │
+                         ▼
+       quarantinedContent palautetaan kutsujalle --
+       TÄMÄ, ei koskaan raaka rawOutput, menee mallille
+```
 
 ## Miksi tämä on eri asia kuin "suodata syöte avainsanoilla"
 
@@ -28,16 +72,23 @@ todennettavan väitteen kahdessa kerroksessa:
 2. **Parhaan yrityksen kuvioskannaus (ei täydellinen).** Tunnettuja
    tekniikoita (roolinvaihtolauseet, väärennetyt chat-template-tokenit,
    näkymättömät/kontrolli-unicode-merkit, pitkät enkoodatut blobit,
-   eksfiltraatiokehotteet) vastaan tehdään kuviohaku. Tämä kerros **jättää
-   väistämättä väliin** uudelleenmuotoillun, kuvioista poikkeavan ohjauksen
-   -- ks. testi "TUNNETTU RAJOITUS" alla, joka dokumentoi tämän
-   tarkoituksella.
+   eksfiltraatiokehotteet, markdown-kuvalinkin kautta tehty eksfiltraatio,
+   HTML-kommentteihin piilotetut ohjeet) vastaan tehdään kuviohaku. Tämä
+   kerros **jättää väistämättä väliin** uudelleenmuotoillun, kuvioista
+   poikkeavan ohjauksen -- ks. testi "TUNNETTU RAJOITUS" alla, joka
+   dokumentoi tämän tarkoituksella.
 
 Molemmat kerrokset kirjoittavat PASS/ESCALATE/BLOCK-verdiktin
 hash-ketjutettuun audit-lokiin, sama arkkitehtuuri kuin
 `ai-transparency-gate`-projektin AI Act -läpinäkyvyysportissa.
 
-## Kaksi komponenttia
+Tämä johtaa suoraan projektin suunnittelufilosofiaan: sen sijaan että
+kuvioskannausta yritettäisiin tehdä "kattavammaksi" lisäämällä kuvioita
+loputtomiin, projekti dokumentoi tarkoituksella tapaukset joissa se
+epäonnistuu -- tunnetut rajoitukset ovat ensiluokkaista dokumentaatiota,
+ei piilotettuja heikkouksia (ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps)).
+
+## Avainpäätökset
 
 ### 1. `src/toolOutputGate.ts` -- `ToolOutputGate`
 
@@ -77,7 +128,10 @@ tuoreena levyltä sen sijaan että luottaisi in-memory-tilaan, koska pointti
 on havaita nimenomaan tiedostoon suoraan kohdistuva peukalointi (esim.
 prosessin ollessa alhaalla), ei vain tämän olion oman muistin peukalointi.
 
-## Miten demota tämä haastattelussa
+## Demo
+
+`npm run demo` on nopein tapa demota koko arkkitehtuuri haastattelussa
+tai katselmoinnissa ilman että kukaan joutuu lukemaan koodia ensin:
 
 ```bash
 npm install
@@ -88,10 +142,9 @@ Ajaa neljä `scan()`-esimerkkiä (puhdas, roolinvaihto, näkymätön unicode,
 eksfiltraatio) ja yhden peukalointidemon: kirjoittaa audit-lokiin
 merkinnän, muokkaa sitä jälkikäteen suoraan datarakenteessa (simuloi
 hyökkääjää jolla on kirjoitusoikeus lokiin), ja näyttää miten
-`verifyChain()` havaitsee hash-ristiriidan. Ei vaadi koodin lukemista
-etukäteen -- molemmat arkkitehtuurin ydinväitteet (todistettava
-karanteeniraja + peukaloinnin havaitseva audit-loki) näkyvät yhden
-komennon tulosteessa alle minuutissa.
+`verifyChain()` havaitsee hash-ristiriidan. Molemmat arkkitehtuurin
+ydinväitteet (todistettava karanteeniraja + peukaloinnin havaitseva
+audit-loki) näkyvät yhden komennon tulosteessa alle minuutissa.
 
 ## Testit
 
@@ -140,6 +193,58 @@ rakennettu niin että `"=="`-toistot katkaisivat yhtenäisen merkkijonon).
 Molemmat korjattiin ja koko sarja ajettiin uudelleen 9/9-tulokseen ennen
 kuin tätä tulostetta liitettiin tänne.
 
+## Turvallisuusominaisuudet (security properties)
+
+### Taataan
+
+- Työkalun raakaa `rawOutput`ia ei koskaan välitetä mallille sellaisenaan
+  -- ainoastaan `quarantinedContent`.
+- Karanteeniraja (nonce) generoidaan vasta kun sisältö on tiedossa, joten
+  sisältö ei voi ennakoida tai väärentää sitä.
+- Rajatörmäys havaitaan ja siihen yritetään korjausta (max 5 kertaa); jos
+  se ei ratkea, portti kieltäytyy (`BLOCK`) sen sijaan että käyttäisi
+  rajaa jonka sisältö voisi väärentää.
+- Jokainen verdikti (`PASS`/`ESCALATE`/`BLOCK`) kirjataan hash-ketjutettuun
+  audit-lokiin.
+- `verifyChain()` havaitsee jälkikäteisen peukaloinnin -- muokatun tai
+  poistetun merkinnän -- myös levyltä, kun `AuditLogStorage`-adapteri on
+  käytössä.
+
+### Ei taata (lyhyesti)
+
+- Täydellistä prompt injectionin havaitsemista -- kuvioskannaus on
+  parhaan yrityksen heuristiikka, ei kattava.
+- Sitä, että downstream-malli tosiasiassa kunnioittaa karanteenirajaa.
+- Suojaa hyökkääjää vastaan jolla on täysi kirjoitusoikeus audit-lokiin
+  ja joka laskee koko ketjun uusiksi tyhjästä alkaen.
+
+Konkreettinen, tiedostoihin ja testeihin sidottu erittely:
+ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps).
+
+## Uhkamalli (threat model)
+
+### Suojaa
+
+- Haitallista tai väärennettyä sisältöä työkalun palauttamassa datassa
+  (web-fetch, RAG-chunk, API-vastaus) -- rakenteellinen karanteeni koskee
+  *kaikkea* sisältöä riippumatta siitä osuuko se mihinkään kuvioon.
+- Vahingossa tapahtuvaa raa'an työkaluvastauksen välittämistä mallille
+  (rakenteellinen kerros ei riipu kuvioskannauksesta).
+- Audit-lokin jälkikäteistä peukalointia (hash-ketju + `verifyChain()`).
+
+### Ei suojaa (lyhyesti)
+
+- Kompromissoitua system promptia, joka ei ohjeista mallia kohtelemaan
+  karanteenirajan sisältöä pelkkänä datana.
+- Haitallista työkalun *toteutusta* joka ei koskaan kutsu `scan()`ia --
+  tämä on agentin integraatiovastuulla, ei tämän portin.
+- Täysin kompromissoitua ajoympäristöä.
+- Käyttäjän omien viestien kautta tulevia jailbreak-yrityksiä (tämä
+  portti tarkastelee vain työkalujen palauttamaa sisältöä).
+
+Konkreettinen, tiedostoihin ja testeihin sidottu erittely:
+ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps).
+
 ## Tunnetut rajoitukset (known gaps)
 
 - **Kuviolista on tarkoituksella pieni ja havainnollistava, ei kattava.**
@@ -174,3 +279,18 @@ kuin tätä tulostetta liitettiin tänne.
   suojaa hyökkääjää vastaan jolla on täysi kirjoitusoikeus tiedostoon ja
   joka laskee koko ketjun uusiksi tyhjästä alkaen. Sama periaatteellinen
   rajoitus kuin `ai-transparency-gate`-projektissa.
+
+## Jatkokehitysideat (future work) -- ei roadmap
+
+Nämä eivät ole roadmap-lupauksia, vaan dokumentoituja ideoita siitä miten
+tämä laajenisi tuotantosuuntaan -- projekti pysyy tarkoituksella
+itsenäisenä demona (ks. yllä "Ei kytköstä oikeaan agenttikehykseen").
+Mitään näistä ei ole toteutettu, eikä toteuteta tässä protossa:
+
+- LangGraph-middleware-integraatio
+- Claude Agent SDK -integraatio
+- OpenAI Responses API -middleware
+- Konfiguroitava policy-as-code-sääntöjoukko
+- Allekirjoitetut audit-lokit
+- Merkle-tree-pohjainen audit-log-storage
+- Lisää deterministisiä validointikerroksia
