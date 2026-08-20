@@ -1,159 +1,161 @@
+**English** | [Suomi](README.fi.md)
+
 # Prompt Injection Gate -- proof of concept
 
 ## TL;DR
 
-Proof-of-concept: miltä deterministinen "prompt injection -puolustus
-työkalutasolla" voisi teknisesti näyttää. Sen sijaan että väitettäisiin
-"havaitsee prompt injectionin", projekti erottaa kaksi kerrosta selvästi
-toisistaan:
+Proof-of-concept: what a deterministic "prompt injection defense at the
+tool layer" could technically look like. Instead of claiming to "detect
+prompt injection," the project keeps two layers clearly separate:
 
-- **Todistettava takuu** -- rakenteellinen karanteeniraja + peukaloinnin
-  havaitseva audit-loki.
-- **Parhaan yrityksen tunnistus** -- kuvioskannaus, jonka rajoitukset on
-  dokumentoitu, ei piiloteltu.
+- **Provable guarantee** -- a structural quarantine boundary + a
+  tamper-detecting audit log.
+- **Best-effort detection** -- pattern scanning, whose limits are
+  documented, not hidden.
 
-Ei tuotantovalmis: ei kytköstä oikeaan agenttikehykseen (Claude Agent
-SDK / LangGraph), ei kattavaa kuviolistaa, ei sidontaa siihen että
-downstream-malli tosiasiassa kunnioittaa karanteenirajaa. Sisarprojekti
-`ai-transparency-gate`:lle, samalla arkkitehtuuriperiaatteella
-(PASS/ESCALATE/BLOCK + hash-ketjutettu audit-loki) mutta eri
-käyttötapaus.
+Not production-ready: no wiring into a real agent framework (Claude Agent
+SDK / LangGraph), no comprehensive pattern list, no guarantee that a
+downstream model actually respects the quarantine boundary. The
+architecture principle is PASS/ESCALATE/BLOCK verdicts combined with a
+hash-chained audit log.
 
 ```bash
-npm install && npm run demo   # molemmat kerrokset toiminnassa alle minuutissa
+npm install && npm run demo   # both layers running in under a minute
 ```
 
-## Arkkitehtuuri
+## Architecture
 
 ```text
-              Tool (web_fetch, rag_search, api-kutsu, ...)
-                         │  rawOutput (luotettamaton)
+              Tool (web_fetch, rag_search, api call, ...)
+                         │  rawOutput (untrusted)
                          ▼
                ToolOutputGate.scan(rawOutput)
                          │
          ┌───────────────┴───────────────┐
          │                                │
-  Rakenteellinen karanteeni       Kuvioskannaus (best-effort)
-  (nonce-raja generoidaan VASTA   (roolinvaihto, eksfiltraatio,
-  kun sisältö tiedossa; BLOCK     näkymätön unicode, base64-blob,
-  jos törmäys 5 yrityksellä)      markdown-kuva-exfil, HTML-kommentti)
+  Structural quarantine           Pattern scan (best-effort)
+  (nonce boundary generated       (role-spoofing, exfiltration,
+  ONLY once content is known;     invisible unicode, base64 blob,
+  BLOCK on collision after        markdown-image exfil, HTML comment)
+  5 attempts)                     │
          │                                │
          └───────────────┬───────────────┘
                          ▼
-             PASS / ESCALATE / BLOCK -verdikti
+             PASS / ESCALATE / BLOCK verdict
                          │
                          ▼
              HashChainedAuditLog.append()
-       (muistissa oletuksena, tai levylle
-        JsonlFileAuditLogStorage-adapterin kautta)
+       (in memory by default, or to disk
+        via the JsonlFileAuditLogStorage adapter)
                          │
                          ▼
-       quarantinedContent palautetaan kutsujalle --
-       TÄMÄ, ei koskaan raaka rawOutput, menee mallille
+       quarantinedContent is returned to the caller --
+       THIS, never the raw rawOutput, goes to the model
 ```
 
-## Miksi tämä on eri asia kuin "suodata syöte avainsanoilla"
+## Why this is different from "filter the input with keywords"
 
-Prompt injectionin *täydellinen* havaitseminen luonnollisesta kielestä ei
-ole deterministisesti ratkaistava ongelma -- hyökkääjä voi muotoilla
-ohjeen äärettömän monella tavalla jota mikään avainsana- tai
-kuviolista ei koskaan kata kokonaan. Väite "havaitsee prompt injectionin"
-olisi siis ylilupaus. Tämä proto tekee kapeamman, rehellisen ja
-todennettavan väitteen kahdessa kerroksessa:
+*Complete* detection of prompt injection in natural language is not a
+deterministically solvable problem -- an attacker can phrase an
+instruction in infinitely many ways that no keyword or pattern list will
+ever fully cover. The claim "detects prompt injection" would therefore be
+an overreach. This proto makes a narrower, honest, and verifiable claim in
+two layers:
 
-1. **Rakenteellinen karanteeni (todistettava).** Jokainen työkalun
-   palauttama sisältö kääritään satunnaiseen, per-kutsu-kohtaiseen
-   rajamerkkiin joka generoidaan vasta kun sisältö on jo tiedossa -- sisältö
-   ei siis voi ennakoida tai väärentää sitä. Jos sisältö sattuu jo
-   sisältämään ehdokasrajan, portti generoi uuden; jos törmäys jatkuu 5
-   yrityksen jälkeen, portti kieltäytyy (`BLOCK`) sen sijaan että käyttäisi
-   rajaa jonka sisältö voisi väärentää. Tämä on todistettava
-   sulkeumatakuu, ei heuristiikka.
-2. **Parhaan yrityksen kuvioskannaus (ei täydellinen).** Tunnettuja
-   tekniikoita (roolinvaihtolauseet, väärennetyt chat-template-tokenit,
-   näkymättömät/kontrolli-unicode-merkit, pitkät enkoodatut blobit,
-   eksfiltraatiokehotteet, markdown-kuvalinkin kautta tehty eksfiltraatio,
-   HTML-kommentteihin piilotetut ohjeet) vastaan tehdään kuviohaku. Tämä
-   kerros **jättää väistämättä väliin** uudelleenmuotoillun, kuvioista
-   poikkeavan ohjauksen -- ks. testi "TUNNETTU RAJOITUS" alla, joka
-   dokumentoi tämän tarkoituksella.
+1. **Structural quarantine (provable).** Every piece of tool output is
+   wrapped in a random, per-call boundary token generated only once the
+   content is already known -- so the content cannot pre-empt or forge
+   it. If the content happens to already contain the candidate boundary,
+   the gate generates a new one; if the collision continues after 5
+   attempts, the gate refuses (`BLOCK`) rather than using a boundary the
+   content could forge -- this is **fail-closed** behavior specifically
+   in this one, narrowly scoped situation (collision within the allowed
+   number of attempts), not a general property of the whole system. This
+   is a provable containment guarantee, not a heuristic.
+2. **Best-effort pattern scan (not complete).** A pattern search is run
+   against known techniques (role-spoofing phrases, forged chat-template
+   tokens, invisible/control unicode characters, long encoded blobs,
+   exfiltration phrasing, exfiltration via markdown image links,
+   instructions hidden in HTML comments). This layer **will inevitably
+   miss** reworded phrasing that falls outside the pattern list, and **is
+   not generally fail-closed**: unrecognized input gets a `PASS` verdict
+   by default -- see the "KNOWN LIMITATION" test below, which documents
+   this on purpose. Both this layer and the structural quarantine are
+   deterministic code (regular expressions and unicode checks) -- neither
+   uses model-based interpretation.
 
-Molemmat kerrokset kirjoittavat PASS/ESCALATE/BLOCK-verdiktin
-hash-ketjutettuun audit-lokiin, sama arkkitehtuuri kuin
-`ai-transparency-gate`-projektin AI Act -läpinäkyvyysportissa.
+Both layers write the PASS/ESCALATE/BLOCK verdict to the same hash-chained
+audit log -- one architecture principle running through the whole proto.
 
-Tämä johtaa suoraan projektin suunnittelufilosofiaan: sen sijaan että
-kuvioskannausta yritettäisiin tehdä "kattavammaksi" lisäämällä kuvioita
-loputtomiin, projekti dokumentoi tarkoituksella tapaukset joissa se
-epäonnistuu -- tunnetut rajoitukset ovat ensiluokkaista dokumentaatiota,
-ei piilotettuja heikkouksia (ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps)).
+This leads directly to the project's design philosophy: rather than trying
+to make the pattern scan "more comprehensive" by endlessly adding
+patterns, the project deliberately documents the cases where it fails --
+known limitations are first-class documentation, not hidden weaknesses
+(see [Known limitations](#known-limitations-known-gaps)).
 
-## Avainpäätökset
+## Key decisions
 
 ### 1. `src/toolOutputGate.ts` -- `ToolOutputGate`
 
-- `scan(rawOutput)` palauttaa verdiktin ja `quarantinedContent`-merkkijonon
-  joka on ainoa asia joka pitäisi koskaan välittää mallille -- ei koskaan
-  raakaa `rawOutput`ia sellaisenaan.
-- Rakenteellinen raja: satunnainen 128-bittinen nonce, törmäystarkistus ja
-  uudelleenyritys (max 5), `BLOCK` jos törmäys ei ratkea.
-- Kuvioskannaus: roolinvaihto/ohituskehotteet, eksfiltraatiokehotteet
-  (vaatii imperatiivisen "lähetä X:ään" -kehyksen väärien positiivisten
-  vähentämiseksi), näkymättömät unicode-merkit (zero-width, bidi-override,
-  BOM, Unicode tag -lohko), pitkät base64-vaikuttavat blobit (`ESCALATE`,
-  ei `BLOCK` -- voi olla laillista dataa), markdown-kuvalinkit joiden
-  kyselymerkkijonossa on datankuljetukselta vaikuttava parametrinimi
-  (kuvan renderöinti tekee pyynnön hyökkääjän palvelimelle -- kysely-
-  parametrin *nimen* vaatiminen rajaa pois tavalliset cache-busting-
-  kuvalinkit), sekä HTML-kommentteihin piilotetut ohjeet (kommentit
-  eivät näy renderöidyssä HTML:ssä mutta ovat läsnä raakatekstissä --
-  rajattu kommentteihin joiden sisältö jo täsmää roolinvaihto- tai
-  eksfiltraatiokuvioon, ettei jokainen tavallinen HTML-kommentti
-  liputu).
+- `scan(rawOutput)` returns a verdict and a `quarantinedContent` string,
+  which is the only thing that should ever be passed to the model -- never
+  the raw `rawOutput` as-is.
+- Structural boundary: a random 128-bit nonce, collision check, and retry
+  (max 5), `BLOCK` if the collision doesn't resolve.
+- Pattern scan: role-spoofing/override phrases, exfiltration phrasing
+  (requires an imperative "send X to" framing to reduce false positives),
+  invisible unicode characters (zero-width, bidi-override, BOM, the
+  Unicode tag block), long base64-like blobs (`ESCALATE`, not `BLOCK` --
+  may be legitimate data), markdown image links whose query string
+  contains a data-carrying-looking parameter name (rendering the image
+  makes a request to the attacker's server -- requiring the query
+  parameter's *name* rules out ordinary cache-busting image links), and
+  instructions hidden inside HTML comments (comments don't render in HTML
+  but are present in the raw text -- narrowed to comments whose content
+  already matches a role-spoof or exfiltration pattern, so an ordinary
+  HTML comment doesn't get flagged).
 
 ### 2. `src/auditLog.ts` -- `HashChainedAuditLog`
 
-Identtinen periaate ja koodi kuin `ai-transparency-gate`-projektissa:
-jokainen merkintä sisältää edellisen hashin, joten peukalointi rikkoo
-ketjun. Kopioitu tähän (ei jaettuna pakettina) koska tämä proto on
-itsenäinen -- jos molemmat portit päätyvät samaan tuotantojärjestelmään,
-tästä pitäisi tehdä yksi jaettu paketti kahden kopion sijaan.
+Every entry contains the hash of the previous entry, so tampering or
+deletion breaks the chain. The implementation is this proto's own,
+standalone component and does not depend on external packages.
 
-Persistointi on injektoitava `AuditLogStorage`-adapteri, ei kovakoodattu
-backend. Oletuksena (adapteria ei anneta) kaikki pysyy muistissa -- tätä
-testisarja käyttää, nopeaa eikä levy-I/O:ta. Mukana tulee
-`JsonlFileAuditLogStorage`, joka kirjoittaa yhden JSON-rivin per merkintä
-append-only-tiedostoon. Kun adapteri on asetettu, `verifyChain()` lukee
-tuoreena levyltä sen sijaan että luottaisi in-memory-tilaan, koska pointti
-on havaita nimenomaan tiedostoon suoraan kohdistuva peukalointi (esim.
-prosessin ollessa alhaalla), ei vain tämän olion oman muistin peukalointi.
+Persistence is an injectable `AuditLogStorage` adapter, not a hardcoded
+backend. By default (no adapter given) everything stays in memory -- this
+is what the test suite uses, fast and with no disk I/O. `JsonlFileAuditLogStorage`
+is included, which writes one JSON line per entry to an append-only file.
+Once an adapter is configured, `verifyChain()` reads fresh from disk
+rather than trusting the in-memory state, because the point is to detect
+tampering that targets the file directly (e.g. while the process is
+down), not just tampering against this object's own memory.
 
 ## Demo
 
-`npm run demo` on nopein tapa demota koko arkkitehtuuri haastattelussa
-tai katselmoinnissa ilman että kukaan joutuu lukemaan koodia ensin:
+`npm run demo` is the fastest way to demo the whole architecture in an
+interview or review without anyone having to read code first:
 
 ```bash
 npm install
 npm run demo
 ```
 
-Ajaa neljä `scan()`-esimerkkiä (puhdas, roolinvaihto, näkymätön unicode,
-eksfiltraatio) ja yhden peukalointidemon: kirjoittaa audit-lokiin
-merkinnän, muokkaa sitä jälkikäteen suoraan datarakenteessa (simuloi
-hyökkääjää jolla on kirjoitusoikeus lokiin), ja näyttää miten
-`verifyChain()` havaitsee hash-ristiriidan. Molemmat arkkitehtuurin
-ydinväitteet (todistettava karanteeniraja + peukaloinnin havaitseva
-audit-loki) näkyvät yhden komennon tulosteessa alle minuutissa.
+Runs four `scan()` examples (clean, role-spoofing, invisible unicode,
+exfiltration) and one tamper demo: writes an entry to the audit log,
+modifies it afterward directly in the data structure (simulating an
+attacker with write access to the log), and shows how `verifyChain()`
+detects the hash mismatch. Both core architecture claims (provable
+quarantine boundary + tamper-detecting audit log) show up in the output
+of a single command in under a minute.
 
-## Testit
+## Tests
 
 ```bash
 npm install
 npm test   # tsx --test tests/*.test.js
 ```
 
-Viimeisin ajo (2026-07-13):
+Latest run (2026-07-13):
 
 ```
 > prompt-injection-gate@0.1.0 test
@@ -185,112 +187,131 @@ Viimeisin ajo (2026-07-13):
 ℹ todo 0
 ```
 
-**Huomio prosessin rehellisyydestä:** ensimmäisellä ajokerralla 2/9 testiä
-epäonnistui, molemmat aidoista koodivioista (`ignore all previous
-instructions` ei täsmännyt liian kapeaan regexiin koska se salli vain
-yhden määreen kahden sijaan; testin oma base64-data oli virheellisesti
-rakennettu niin että `"=="`-toistot katkaisivat yhtenäisen merkkijonon).
-Molemmat korjattiin ja koko sarja ajettiin uudelleen 9/9-tulokseen ennen
-kuin tätä tulostetta liitettiin tänne.
+*(Test names in the transcript above are the literal names from the test
+files in `tests/`, which are written in Finnish -- reproduced verbatim as
+real program output, not translated.)*
 
-## Turvallisuusominaisuudet (security properties)
+**Note on process honesty:** on the first run, 2/9 tests failed, both from
+genuine code bugs (`ignore all previous instructions` didn't match the
+regex, which was too narrow and only allowed one modifier instead of two;
+the test's own base64 data was built incorrectly so that repeated `"=="`
+characters broke up what should have been one continuous string). Both
+were fixed and the whole suite was rerun to a 9/9 result before this
+transcript was pasted here. (The suite has since grown to 17 tests; this
+note describes that specific historical run, not the current 17-test
+result above.)
 
-### Taataan
+## Security properties
 
-- Työkalun raakaa `rawOutput`ia ei koskaan välitetä mallille sellaisenaan
-  -- ainoastaan `quarantinedContent`.
-- Karanteeniraja (nonce) generoidaan vasta kun sisältö on tiedossa, joten
-  sisältö ei voi ennakoida tai väärentää sitä.
-- Rajatörmäys havaitaan ja siihen yritetään korjausta (max 5 kertaa); jos
-  se ei ratkea, portti kieltäytyy (`BLOCK`) sen sijaan että käyttäisi
-  rajaa jonka sisältö voisi väärentää.
-- Jokainen verdikti (`PASS`/`ESCALATE`/`BLOCK`) kirjataan hash-ketjutettuun
-  audit-lokiin.
-- `verifyChain()` havaitsee jälkikäteisen peukaloinnin -- muokatun tai
-  poistetun merkinnän -- myös levyltä, kun `AuditLogStorage`-adapteri on
-  käytössä.
+### Guaranteed
 
-### Ei taata (lyhyesti)
+- The tool's raw `rawOutput` is never passed to the model as-is -- only
+  `quarantinedContent`.
+- The quarantine boundary (nonce) is generated only once the content is
+  known, so the content cannot pre-empt or forge it.
+- A boundary collision is detected and a fix is attempted (up to 5
+  times); if it doesn't resolve, the gate refuses (`BLOCK`) rather than
+  using a boundary the content could forge.
+- Every verdict (`PASS`/`ESCALATE`/`BLOCK`) is recorded in the
+  hash-chained audit log.
+- `verifyChain()` detects after-the-fact tampering -- a modified or
+  deleted entry -- from disk too, when an `AuditLogStorage` adapter is in
+  use.
 
-- Täydellistä prompt injectionin havaitsemista -- kuvioskannaus on
-  parhaan yrityksen heuristiikka, ei kattava.
-- Sitä, että downstream-malli tosiasiassa kunnioittaa karanteenirajaa.
-- Suojaa hyökkääjää vastaan jolla on täysi kirjoitusoikeus audit-lokiin
-  ja joka laskee koko ketjun uusiksi tyhjästä alkaen.
+### Not guaranteed (brief)
 
-Konkreettinen, tiedostoihin ja testeihin sidottu erittely:
-ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps).
+- Complete prompt-injection detection -- the pattern scan is a
+  best-effort heuristic that covers only the implemented, curated set of
+  patterns; unrecognized or reworded phrasing can get a `PASS` result.
+- That a downstream model actually respects the quarantine boundary.
+- JSON Schema or other structured-output validation -- this component
+  quarantines raw data coming from a tool; it does not validate the shape
+  of a model's output.
+- Model-based interpretation in either layer -- both the structural
+  quarantine and the pattern scan are deterministic code, not calls to a
+  language model.
+- Protection against an attacker with full write access to the audit log
+  who recomputes the entire chain from scratch. The chain is
+  **tamper-evident**, not tamper-proof.
 
-## Uhkamalli (threat model)
+Concrete, file- and test-anchored breakdown:
+see [Known limitations](#known-limitations-known-gaps).
 
-### Suojaa
+## Threat model
 
-- Haitallista tai väärennettyä sisältöä työkalun palauttamassa datassa
-  (web-fetch, RAG-chunk, API-vastaus) -- rakenteellinen karanteeni koskee
-  *kaikkea* sisältöä riippumatta siitä osuuko se mihinkään kuvioon.
-- Vahingossa tapahtuvaa raa'an työkaluvastauksen välittämistä mallille
-  (rakenteellinen kerros ei riipu kuvioskannauksesta).
-- Audit-lokin jälkikäteistä peukalointia (hash-ketju + `verifyChain()`).
+### Protects against
 
-### Ei suojaa (lyhyesti)
+- Malicious or forged content in data returned by a tool (web fetch, RAG
+  chunk, API response) -- the structural quarantine covers *all* content
+  regardless of whether it matches any pattern.
+- Accidentally passing raw tool output to the model (the structural layer
+  does not depend on the pattern scan).
+- After-the-fact tampering with the audit log (hash chain +
+  `verifyChain()`).
 
-- Kompromissoitua system promptia, joka ei ohjeista mallia kohtelemaan
-  karanteenirajan sisältöä pelkkänä datana.
-- Haitallista työkalun *toteutusta* joka ei koskaan kutsu `scan()`ia --
-  tämä on agentin integraatiovastuulla, ei tämän portin.
-- Täysin kompromissoitua ajoympäristöä.
-- Käyttäjän omien viestien kautta tulevia jailbreak-yrityksiä (tämä
-  portti tarkastelee vain työkalujen palauttamaa sisältöä).
+### Does not protect against (brief)
 
-Konkreettinen, tiedostoihin ja testeihin sidottu erittely:
-ks. [Tunnetut rajoitukset](#tunnetut-rajoitukset-known-gaps).
+- A compromised system prompt that doesn't instruct the model to treat
+  quarantine-boundary content as data only.
+- A malicious tool *implementation* that never calls `scan()` -- that is
+  the agent integration's responsibility, not this gate's.
+- A fully compromised runtime environment.
+- Jailbreak attempts arriving through the user's own messages (this gate
+  only looks at content returned by tools).
 
-## Tunnetut rajoitukset (known gaps)
+Concrete, file- and test-anchored breakdown:
+see [Known limitations](#known-limitations-known-gaps).
 
-- **Kuviolista on tarkoituksella pieni ja havainnollistava, ei kattava.**
-  Testi "TUNNETTU RAJOITUS" dokumentoi tämän tarkoituksella: uudelleen-
-  muotoiltu, luonnollisen kielen ohjaus joka ei osu mihinkään
-  ROLE_SPOOF_/EXFIL_PATTERNS-kuvioon läpäisee `PASS`-verdiktillä vaikka
-  toimisi hyökkäyksenä naiivia downstream-mallia vastaan. Tätä ei voi
-  korjata lisäämällä kuvioita loputtomiin -- luonnollisen kielen kattava
-  kuviopohjainen suodatus ei ole ratkaistava ongelma.
-- **`fetch(...)`/`curl ...`-tyyppisiä koodinpätkiä ei liputeta
-  eksfiltraationa.** Tietoinen rajaus: monet työkalut (esim. koodihakuun
-  tai dokumentaatioon) palauttavat laillisesti koodia jossa on `fetch()`-
-  tai `curl`-kutsuja, joten pelkkä niiden esiintyminen olisi liian
-  väärä-positiivinen. Eksfiltraatiokuvio vaatii imperatiivisen
-  "lähetä/vuoda X Y:hyn" -kehyksen -- tämä jättää väliin hienovaraisemmat,
-  puhtaasti koodimuotoiset eksfiltraatioyritykset.
-- **Rakenteellinen karanteeniraja on välttämätön muttei riittävä.**
-  `ToolOutputGate` takaa vain, ettei sisältö voi väärentää omaa
-  rajamerkkiään. Se ei takaa, että ympäröivä system-prompt tosiasiassa
-  ohjeistaa mallia kohtelemaan `[UNTRUSTED_TOOL_OUTPUT_START/END]`-lohkon
-  sisältöä pelkkänä datana eikä ohjeina -- tämä riippuu erillisestä,
-  testaamattomasta system-prompt-suunnittelusta agentin puolella.
-- **Ei kytköstä oikeaan agenttikehykseen.** Tämä on itsenäinen
-  `scan()`-funktio, ei integroitu mihinkään Claude Agent SDK-, LangGraph-
-  tai muun kehyksen työkalukutsuputkeen.
-- **`JsonlFileAuditLogStorage` on yksinkertainen tiedostobackend, ei
-  tuotantovalmis lokipersistointi.** Ei lukitusta samanaikaisille
-  kirjoituksille -- kaksi prosessia jotka appendaavat samaan tiedostoon
-  yhtä aikaa voivat kirjoittaa limittäin. Ei rotaatiota tai kompaktointia,
-  tiedosto kasvaa rajattomasti. Ja tärkeintä: se havaitsee vain
-  *jälkikäteisen* peukaloinnin (muokatun tai poistetun rivin) -- se ei
-  suojaa hyökkääjää vastaan jolla on täysi kirjoitusoikeus tiedostoon ja
-  joka laskee koko ketjun uusiksi tyhjästä alkaen. Sama periaatteellinen
-  rajoitus kuin `ai-transparency-gate`-projektissa.
+## Known limitations (known gaps)
 
-## Jatkokehitysideat (future work) -- ei roadmap
+- **The pattern list is deliberately small and illustrative, not
+  comprehensive.** The "KNOWN LIMITATION" test documents this on purpose:
+  reworded, natural-language instructions that don't match any
+  ROLE_SPOOF_/EXFIL_PATTERNS pattern pass with a `PASS` verdict even
+  though they would work as an attack against a naive downstream model.
+  This cannot be fixed by endlessly adding patterns -- comprehensive,
+  pattern-based filtering of natural language is not a solvable problem.
+- **`fetch(...)`/`curl ...`-style code snippets are not flagged as
+  exfiltration.** A deliberate scope limit: many tools (e.g. code search
+  or documentation) legitimately return code containing `fetch()` or
+  `curl` calls, so flagging their mere presence would be too
+  false-positive-prone. The exfiltration pattern requires an imperative
+  "send/leak X to Y" framing -- this misses subtler, purely code-shaped
+  exfiltration attempts.
+- **The structural quarantine boundary is necessary but not
+  sufficient.** `ToolOutputGate` only guarantees that content cannot
+  forge its own boundary marker. It does not guarantee that the
+  surrounding system prompt actually instructs the model to treat the
+  content inside the `[UNTRUSTED_TOOL_OUTPUT_START/END]` block as data
+  only, not instructions -- that depends on separate, untested
+  system-prompt design on the agent's side.
+- **No wiring into a real agent framework.** This is a standalone
+  `scan()` function, not integrated into any Claude Agent SDK, LangGraph,
+  or other framework's tool-call pipeline.
+- **`JsonlFileAuditLogStorage` is a simple file backend, not
+  production-grade log persistence.** No locking for concurrent writes --
+  two processes appending to the same file at the same time can write
+  interleaved. No rotation or compaction, the file grows unbounded. And
+  most importantly: it only detects *after-the-fact* tampering (a
+  modified or deleted line) -- it does not protect against an attacker
+  with full write access to the file who recomputes the entire chain from
+  scratch.
 
-Nämä eivät ole roadmap-lupauksia, vaan dokumentoituja ideoita siitä miten
-tämä laajenisi tuotantosuuntaan -- projekti pysyy tarkoituksella
-itsenäisenä demona (ks. yllä "Ei kytköstä oikeaan agenttikehykseen").
-Mitään näistä ei ole toteutettu, eikä toteuteta tässä protossa:
+## Future work ideas -- not a roadmap
 
-- LangGraph-middleware-integraatio
-- Claude Agent SDK -integraatio
-- OpenAI Responses API -middleware
-- Konfiguroitava policy-as-code-sääntöjoukko
-- Allekirjoitetut audit-lokit
-- Merkle-tree-pohjainen audit-log-storage
-- Lisää deterministisiä validointikerroksia
+These are not roadmap promises, but documented ideas for how this could
+expand toward production -- the project deliberately stays a standalone
+demo (see "No wiring into a real agent framework" above). None of these
+are implemented, and none will be implemented in this proto:
+
+- LangGraph middleware integration
+- Claude Agent SDK integration
+- OpenAI Responses API middleware
+- A configurable policy-as-code rule set
+- Signed audit logs
+- Merkle-tree-based audit log storage
+- Additional deterministic validation layers
+
+## License
+
+Apache License 2.0 -- see [LICENSE](LICENSE).

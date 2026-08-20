@@ -1,12 +1,11 @@
 /**
  * Hash-chained, append-only audit log.
  *
- * Identical principle to the ai-transparency-gate project's audit log: every
- * entry commits to the hash of the previous entry, so a tampered or deleted
- * entry breaks the chain and is detectable by verifyChain(). Copied here
- * (rather than imported as a shared package) because this proto is
- * standalone; if both gates ship together in production, this should become
- * one shared package instead of two copies.
+ * Every entry commits to the previous entry's hash. Alteration or deletion
+ * without consistently rewriting the affected suffix breaks verification
+ * and is detected by verifyChain(). This is tamper-evident, not
+ * tamper-proof: an attacker with full write access can recompute the
+ * retained chain.
  *
  * Persistence is an injectable storage adapter (see JsonlFileAuditLogStorage
  * below), not a hardcoded backend. The default (no adapter) keeps everything
