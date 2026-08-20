@@ -2,6 +2,7 @@
   "name": "prompt-injection-gate",
   "version": "0.1.0",
   "description": "Proto: deterministic tool-output quarantine + best-effort injection pattern scan, hash-chained audit log",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "build": "tsc",

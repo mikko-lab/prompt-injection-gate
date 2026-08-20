@@ -31,7 +31,7 @@
  *      it is documented as incomplete, not sold as complete.
  *
  * Both layers write a PASS/ESCALATE/BLOCK verdict to a hash-chained audit
- * log (see auditLog.ts), same architecture as the AI Act disclosure gate.
+ * log (see auditLog.ts).
  */
 
 import { HashChainedAuditLog, type GateVerdict } from "./auditLog.js";
